@@ -3,8 +3,11 @@ import { Dropzone } from "./components/Dropzone";
 import { ModelPicker } from "./components/ModelPicker";
 import { Progress } from "./components/Progress";
 import { CompareSlider } from "./components/CompareSlider";
+import { EngineToggle, type Engine } from "./components/EngineToggle";
 import { DEFAULT_MODEL_ID, getModel } from "./lib/models";
+import { downloadUrl } from "./lib/download";
 import { useUpscaler } from "./hooks/useUpscaler";
+import { useCloudUpscaler } from "./hooks/useCloudUpscaler";
 
 interface SourceImage {
   file: File;
@@ -19,24 +22,45 @@ const TILE_OPTIONS = [
   { label: "Fast", value: 384, hint: "Fewer tiles" },
 ];
 
-function formatBytes(px: number): string {
+const CLOUD_SCALES = [2, 4];
+
+function formatCount(px: number): string {
   if (px >= 1_000_000) return `${(px / 1_000_000).toFixed(1)} MP`;
   return `${(px / 1000).toFixed(0)} K`;
 }
 
 export function App() {
   const [source, setSource] = useState<SourceImage | null>(null);
+  const [engine, setEngine] = useState<Engine>("cloud");
+
+  // On-device engine settings.
   const [modelId, setModelId] = useState(DEFAULT_MODEL_ID);
   const [tileSize, setTileSize] = useState(256);
+
+  // Cloud engine settings.
+  const [cloudScale, setCloudScale] = useState(4);
+  const [faceEnhance, setFaceEnhance] = useState(false);
+
   const sourceUrlRef = useRef<string | null>(null);
 
-  const upscaler = useUpscaler();
-  const busy =
-    upscaler.status === "loading-model" || upscaler.status === "processing";
+  const device = useUpscaler();
+  const cloud = useCloudUpscaler();
+
+  const deviceModel = useMemo(() => getModel(modelId), [modelId]);
+
+  const deviceBusy =
+    device.status === "loading-model" || device.status === "processing";
+  const cloudBusy = cloud.status === "uploading" || cloud.status === "processing";
+  const busy = engine === "device" ? deviceBusy : cloudBusy;
+
+  const resetEngines = useCallback(() => {
+    device.reset();
+    cloud.reset();
+  }, [device, cloud]);
 
   const setImage = useCallback(
     (file: File) => {
-      upscaler.reset();
+      resetEngines();
       if (sourceUrlRef.current) URL.revokeObjectURL(sourceUrlRef.current);
       const url = URL.createObjectURL(file);
       sourceUrlRef.current = url;
@@ -46,7 +70,7 @@ export function App() {
       };
       img.src = url;
     },
-    [upscaler],
+    [resetEngines],
   );
 
   useEffect(() => {
@@ -55,35 +79,75 @@ export function App() {
     };
   }, []);
 
-  const model = useMemo(() => getModel(modelId), [modelId]);
-
-  const estimated = useMemo(() => {
-    if (!source) return null;
-    return {
-      w: source.width * model.scale,
-      h: source.height * model.scale,
-    };
-  }, [source, model]);
-
   const clearImage = useCallback(() => {
-    upscaler.reset();
+    resetEngines();
     if (sourceUrlRef.current) {
       URL.revokeObjectURL(sourceUrlRef.current);
       sourceUrlRef.current = null;
     }
     setSource(null);
-  }, [upscaler]);
+  }, [resetEngines]);
+
+  const switchEngine = useCallback(
+    (next: Engine) => {
+      if (next === engine) return;
+      resetEngines();
+      setEngine(next);
+    },
+    [engine, resetEngines],
+  );
+
+  const scale = engine === "device" ? deviceModel.scale : cloudScale;
+
+  const estimated = useMemo(() => {
+    if (!source) return null;
+    return { w: source.width * scale, h: source.height * scale };
+  }, [source, scale]);
 
   const handleUpscale = useCallback(() => {
     if (!source) return;
-    void upscaler.run(source.file, modelId, tileSize);
-  }, [source, modelId, tileSize, upscaler]);
+    if (engine === "device") {
+      void device.run(source.file, modelId, tileSize);
+    } else {
+      void cloud.run(source.file, { scale: cloudScale, faceEnhance });
+    }
+  }, [source, engine, device, cloud, modelId, tileSize, cloudScale, faceEnhance]);
+
+  const cancel = useCallback(() => {
+    if (engine === "device") device.cancel();
+    else cloud.reset();
+  }, [engine, device, cloud]);
+
+  // Unified view of whichever engine is active.
+  const result =
+    engine === "device"
+      ? device.status === "done" && device.result
+        ? {
+            url: device.result.url,
+            width: device.result.width,
+            height: device.result.height,
+            elapsedMs: device.result.elapsedMs,
+            label: device.result.device === "webgpu" ? "WebGPU" : "CPU",
+          }
+        : null
+      : cloud.status === "done" && cloud.result
+        ? {
+            url: cloud.result.url,
+            width: cloud.result.width,
+            height: cloud.result.height,
+            elapsedMs: cloud.result.elapsedMs,
+            label: "Real-ESRGAN",
+          }
+        : null;
+
+  const error = engine === "device" ? device.error : cloud.error;
+  const isDone = engine === "device" ? device.status === "done" : cloud.status === "done";
 
   const downloadName = useMemo(() => {
     if (!source) return "upscaled.png";
     const base = source.file.name.replace(/\.[^.]+$/, "");
-    return `${base}_${model.scale}x.png`;
-  }, [source, model]);
+    return `${base}_${scale}x_upscaled.png`;
+  }, [source, scale]);
 
   return (
     <div className="app">
@@ -92,19 +156,30 @@ export function App() {
           <img className="brand-logo" src="./favicon.svg" alt="" width="34" height="34" />
           <div>
             <h1 className="brand-name">ImageGrade</h1>
-            <p className="brand-tag">AI image upscaler that runs in your browser</p>
+            <p className="brand-tag">AI image upscaler — cloud or on-device</p>
           </div>
         </div>
-        {upscaler.device && (
-          <span className={`device-badge device-${upscaler.device}`}>
+        {engine === "device" && device.device && (
+          <span className={`device-badge device-${device.device}`}>
             <span className="device-dot" />
-            {upscaler.device === "webgpu" ? "WebGPU" : "WASM (CPU)"}
+            {device.device === "webgpu" ? "WebGPU" : "WASM (CPU)"}
+          </span>
+        )}
+        {engine === "cloud" && (
+          <span className="device-badge device-cloud">
+            <span className="device-dot" />
+            Cloud · Real-ESRGAN
           </span>
         )}
       </header>
 
       <main className="workspace">
         <aside className="panel">
+          <section className="panel-section">
+            <h2 className="panel-title">Engine</h2>
+            <EngineToggle value={engine} onChange={switchEngine} disabled={busy} />
+          </section>
+
           <section className="panel-section">
             <h2 className="panel-title">1 · Image</h2>
             {source ? (
@@ -117,7 +192,7 @@ export function App() {
                   <span className="source-dims">
                     {source.width} × {source.height}
                     {" · "}
-                    {formatBytes(source.width * source.height)}
+                    {formatCount(source.width * source.height)}
                   </span>
                   <button
                     type="button"
@@ -134,39 +209,85 @@ export function App() {
             )}
           </section>
 
-          <section className="panel-section">
-            <h2 className="panel-title">2 · Model</h2>
-            <ModelPicker value={modelId} onChange={setModelId} disabled={busy} />
-          </section>
-
-          <section className="panel-section">
-            <div className="panel-title-row">
-              <h2 className="panel-title">3 · Memory</h2>
-              <span className="panel-note">Tile size</span>
-            </div>
-            <div className="segmented">
-              {TILE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  className={`segmented-btn${tileSize === opt.value ? " is-active" : ""}`}
-                  disabled={busy}
-                  onClick={() => setTileSize(opt.value)}
-                  title={opt.hint}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-            <p className="hint-text">
-              Smaller tiles use less memory on modest devices; larger tiles
-              finish in fewer passes.
-            </p>
-          </section>
+          {engine === "device" ? (
+            <>
+              <section className="panel-section">
+                <h2 className="panel-title">2 · Model</h2>
+                <ModelPicker value={modelId} onChange={setModelId} disabled={busy} />
+              </section>
+              <section className="panel-section">
+                <div className="panel-title-row">
+                  <h2 className="panel-title">3 · Memory</h2>
+                  <span className="panel-note">Tile size</span>
+                </div>
+                <div className="segmented">
+                  {TILE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      className={`segmented-btn${tileSize === opt.value ? " is-active" : ""}`}
+                      disabled={busy}
+                      onClick={() => setTileSize(opt.value)}
+                      title={opt.hint}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="hint-text">
+                  Runs entirely in your browser. Smaller tiles use less memory;
+                  larger tiles finish in fewer passes.
+                </p>
+              </section>
+            </>
+          ) : (
+            <>
+              <section className="panel-section">
+                <div className="panel-title-row">
+                  <h2 className="panel-title">2 · Scale</h2>
+                  <span className="panel-note">Upscale factor</span>
+                </div>
+                <div className="segmented">
+                  {CLOUD_SCALES.map((s) => (
+                    <button
+                      key={s}
+                      type="button"
+                      className={`segmented-btn${cloudScale === s ? " is-active" : ""}`}
+                      disabled={busy}
+                      onClick={() => setCloudScale(s)}
+                    >
+                      {s}x
+                    </button>
+                  ))}
+                </div>
+              </section>
+              <section className="panel-section">
+                <h2 className="panel-title">3 · Options</h2>
+                <label className="checkbox">
+                  <input
+                    type="checkbox"
+                    checked={faceEnhance}
+                    disabled={busy}
+                    onChange={(e) => setFaceEnhance(e.target.checked)}
+                  />
+                  <span>
+                    Face enhancement
+                    <span className="checkbox-hint">
+                      Sharpen faces with GFPGAN (best for portraits).
+                    </span>
+                  </span>
+                </label>
+                <p className="hint-text">
+                  Runs on GPU via the Real-ESRGAN API. Requires the deployed
+                  serverless function with a Replicate token.
+                </p>
+              </section>
+            </>
+          )}
 
           <div className="panel-actions">
             {busy ? (
-              <button type="button" className="btn btn-ghost" onClick={upscaler.cancel}>
+              <button type="button" className="btn btn-ghost" onClick={cancel}>
                 Cancel
               </button>
             ) : (
@@ -176,7 +297,7 @@ export function App() {
                 disabled={!source}
                 onClick={handleUpscale}
               >
-                {upscaler.status === "done" ? "Upscale again" : "Upscale"}
+                {isDone ? "Upscale again" : "Upscale"}
                 {estimated && (
                   <span className="btn-sub">
                     → {estimated.w} × {estimated.h}
@@ -188,26 +309,27 @@ export function App() {
         </aside>
 
         <section className="stage">
-          {upscaler.status === "done" && upscaler.result && source ? (
+          {result && source ? (
             <div className="result">
-              <CompareSlider beforeUrl={source.url} afterUrl={upscaler.result.url} />
+              <CompareSlider beforeUrl={source.url} afterUrl={result.url} />
               <div className="result-bar">
                 <div className="result-info">
                   <strong>
-                    {upscaler.result.width} × {upscaler.result.height}
+                    {result.width > 0
+                      ? `${result.width} × ${result.height}`
+                      : "Upscaled"}
                   </strong>
                   <span>
-                    {(upscaler.result.elapsedMs / 1000).toFixed(1)}s ·{" "}
-                    {upscaler.result.device === "webgpu" ? "WebGPU" : "CPU"}
+                    {(result.elapsedMs / 1000).toFixed(1)}s · {result.label}
                   </span>
                 </div>
-                <a
+                <button
+                  type="button"
                   className="btn btn-primary"
-                  href={upscaler.result.url}
-                  download={downloadName}
+                  onClick={() => downloadUrl(result.url, downloadName)}
                 >
                   Download PNG
-                </a>
+                </button>
               </div>
             </div>
           ) : busy ? (
@@ -216,21 +338,27 @@ export function App() {
                 <img className="stage-preview" src={source.url} alt="Processing" />
               )}
               <div className="stage-progress">
-                {upscaler.status === "loading-model" ? (
+                {engine === "device" && device.status === "loading-model" ? (
                   <Progress
-                    value={upscaler.downloadProgress}
-                    label={upscaler.statusMessage || "Loading model"}
-                    sublabel={upscaler.downloadFile}
+                    value={device.downloadProgress}
+                    label={device.statusMessage || "Loading model"}
+                    sublabel={device.downloadFile}
+                  />
+                ) : engine === "device" ? (
+                  <Progress
+                    value={device.tileProgress}
+                    label={device.statusMessage || "Upscaling"}
+                    sublabel={
+                      device.tilesTotal > 1
+                        ? `Tile ${device.tilesDone} of ${device.tilesTotal}`
+                        : undefined
+                    }
                   />
                 ) : (
                   <Progress
-                    value={upscaler.tileProgress}
-                    label={upscaler.statusMessage || "Upscaling"}
-                    sublabel={
-                      upscaler.tilesTotal > 1
-                        ? `Tile ${upscaler.tilesDone} of ${upscaler.tilesTotal}`
-                        : undefined
-                    }
+                    value={null}
+                    label={cloud.statusMessage || "Upscaling"}
+                    sublabel="Running Real-ESRGAN on GPU — first run may warm up the model."
                   />
                 )}
               </div>
@@ -238,23 +366,23 @@ export function App() {
           ) : source ? (
             <div className="stage-center">
               <img className="stage-preview" src={source.url} alt="Selected preview" />
-              <p className="stage-hint">
-                Ready. Choose a model and press Upscale.
-              </p>
+              <p className="stage-hint">Ready. Adjust settings and press Upscale.</p>
             </div>
           ) : (
             <div className="stage-empty">
               <Dropzone onFile={setImage} />
               <p className="stage-hint">
-                All processing runs locally in your browser.
+                {engine === "device"
+                  ? "On-device: all processing runs locally in your browser."
+                  : "Cloud: GPU-accelerated Real-ESRGAN for the fastest results."}
               </p>
             </div>
           )}
 
-          {upscaler.status === "error" && (
+          {error && (
             <div className="error-banner" role="alert">
               <strong>Something went wrong.</strong>
-              <span>{upscaler.error}</span>
+              <span>{error}</span>
             </div>
           )}
         </section>
@@ -262,11 +390,23 @@ export function App() {
 
       <footer className="app-footer">
         <span>
-          Runs locally with{" "}
-          <a href="https://huggingface.co/docs/transformers.js" target="_blank" rel="noreferrer">
-            Transformers.js
-          </a>{" "}
-          · Swin2SR models
+          {engine === "device" ? (
+            <>
+              Runs locally with{" "}
+              <a href="https://huggingface.co/docs/transformers.js" target="_blank" rel="noreferrer">
+                Transformers.js
+              </a>{" "}
+              · Swin2SR
+            </>
+          ) : (
+            <>
+              GPU inference via{" "}
+              <a href="https://replicate.com/nightmareai/real-esrgan" target="_blank" rel="noreferrer">
+                Real-ESRGAN
+              </a>{" "}
+              on Replicate
+            </>
+          )}
         </span>
         <span>A vbuild showcase</span>
       </footer>
