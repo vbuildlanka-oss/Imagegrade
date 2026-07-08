@@ -1,34 +1,38 @@
-# ImageGrade
+# Fable
 
-An AI-powered image upscaler that runs entirely in the browser. There is no
-backend, no GPU server, and no API keys — the model runs on the visitor's
-device, so the app can be hosted for free on any static host.
+An AI illustrated story studio. Describe a premise, choose a genre and art
+style, and Fable writes an original short story and illustrates every scene —
+then presents it as a page-turn storybook you can read, restyle, download, and
+share.
 
-Built as a showcase project for **vbuild**.
+Everything runs in the browser using **free, open models with no API keys**, so
+it deploys as a static site with no backend and no running costs. Built as a
+showcase project for **vbuild**.
 
 ## How it works
 
-ImageGrade uses [Transformers.js](https://huggingface.co/docs/transformers.js)
-(ONNX Runtime Web) to run [Swin2SR](https://github.com/mv-lab/swin2sr)
-super-resolution models directly in the browser:
+Fable calls [Pollinations](https://pollinations.ai), a free open-source
+generative API, entirely from the client:
 
-- **WebGPU** acceleration when available, with an automatic fallback to
-  **WASM (CPU)** so it works on any modern browser.
-- The inference runs in a **Web Worker**, keeping the interface responsive.
-- Images are processed in **overlapping tiles**, so peak memory stays flat
-  regardless of image size — large photos work on modest devices.
-- Models download once (a few MB) from the Hugging Face CDN and are then
-  cached by the browser for offline reuse.
+- **Story text** — an open LLM (GPT-OSS 20B) returns a structured story
+  (title + scenes, each with narration and an image prompt) as strict JSON.
+- **Illustrations** — the Flux image model renders each scene from its prompt;
+  images are just URLs, so they stream in as you read.
 
-Because everything runs client-side, the server only serves static files.
+Both endpoints are called directly from the browser (they send permissive CORS
+headers), so there is no server to run or key to manage.
 
-## Models
+### Features
 
-| Model | Scale | Notes |
-| ----- | ----- | ----- |
-| Fast 2x (`swin2SR-lightweight-x2-64`) | 2x | Lowest memory, fastest. Default. |
-| Quality 2x (`swin2SR-classical-sr-x2-64`) | 2x | Sharper detail, more compute. |
-| Restore 4x (`swin2SR-compressed-sr-x4-48`) | 4x | Tuned for compressed/low-quality images. |
+- Genre and art-style presets, aspect ratio, and story length (3–6 scenes).
+- Page-turn storybook reader with a cover page and keyboard navigation.
+- **Restyle live** — switch art style and every illustration re-renders; the
+  text stays the same.
+- **Reroll** any illustration (new seed) or **download** it.
+- **Share links** — the whole storybook is encoded into the URL and
+  reconstructed client-side (illustrations are seeded, so they come back the
+  same).
+- A local **shelf** of your recent stories (saved in the browser).
 
 ## Getting started
 
@@ -41,36 +45,26 @@ npm run preview  # preview the production build
 
 Requires Node 18+.
 
-## Verification
-
-Two scripts validate the core behaviour without a browser:
-
-```bash
-npm run verify
-```
-
-- `scripts/verify.mjs` — downloads the lightweight model and confirms a real
-  2x upscale of a generated image.
-- `scripts/verify-tiling.mjs` — checks the tiling math so every output pixel is
-  written exactly once (no seams or gaps) across a range of sizes and scales.
-
 ## Deployment
 
-The build is a static site with a relative base path, so it works on any host:
+The build is a static site with a relative base path, so it works on any host
+with no configuration:
 
-- **GitHub Pages** — the included workflow at `.github/workflows/deploy.yml`
-  builds and deploys on every push to `main` (enable Pages → "GitHub Actions"
-  in the repository settings).
-- **Netlify / Vercel / Cloudflare Pages** — build command `npm run build`,
-  publish directory `dist`.
+- **Vercel** — import the repo (Vite preset auto-detected via `vercel.json`).
+- **GitHub Pages** — the workflow at `.github/workflows/deploy.yml` deploys on
+  push to `main` (enable Pages → "GitHub Actions").
+- **Netlify / Cloudflare Pages** — build `npm run build`, publish `dist`.
+
+No environment variables or API keys are required.
+
+## Notes
+
+- Free models run on shared infrastructure, so generation can occasionally be
+  slow or rate-limited; the app retries text generation automatically and shows
+  a placeholder while each illustration renders.
+- Story text generation typically takes 10–30 seconds depending on length.
 
 ## Tech stack
 
 - React + TypeScript + Vite
-- Transformers.js / ONNX Runtime Web (WebGPU + WASM)
-- Swin2SR super-resolution models
-
-## Browser support
-
-A WebGPU-capable browser (recent Chrome, Edge, or Safari) gives the best
-performance. Other modern browsers fall back to the WASM backend automatically.
+- Pollinations (GPT-OSS text + Flux images) — free, open, no key

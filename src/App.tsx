@@ -1,272 +1,160 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Dropzone } from "./components/Dropzone";
-import { ModelPicker } from "./components/ModelPicker";
-import { Progress } from "./components/Progress";
-import { CompareSlider } from "./components/CompareSlider";
-import { DEFAULT_MODEL_ID, getModel } from "./lib/models";
-import { useUpscaler } from "./hooks/useUpscaler";
+import { Composer } from "./components/Composer";
+import { StoryBook } from "./components/StoryBook";
+import { Shelf } from "./components/Shelf";
+import { useStoryGenerator } from "./hooks/useStoryGenerator";
+import type { SavedStory, StorySettings } from "./lib/types";
+import { loadHistory, removeFromHistory, saveToHistory } from "./lib/storage";
+import { buildShareUrl, encodeShare, readShareFromUrl } from "./lib/share";
 
-interface SourceImage {
-  file: File;
-  url: string;
-  width: number;
-  height: number;
-}
-
-const TILE_OPTIONS = [
-  { label: "Low", value: 128, hint: "Least memory" },
-  { label: "Balanced", value: 256, hint: "Recommended" },
-  { label: "Fast", value: 384, hint: "Fewer tiles" },
-];
-
-function formatBytes(px: number): string {
-  if (px >= 1_000_000) return `${(px / 1_000_000).toFixed(1)} MP`;
-  return `${(px / 1000).toFixed(0)} K`;
-}
+const DEFAULT_SETTINGS: StorySettings = {
+  premise: "",
+  genre: "fairytale",
+  style: "storybook",
+  aspect: "landscape",
+  sceneCount: 4,
+};
 
 export function App() {
-  const [source, setSource] = useState<SourceImage | null>(null);
-  const [modelId, setModelId] = useState(DEFAULT_MODEL_ID);
-  const [tileSize, setTileSize] = useState(256);
-  const sourceUrlRef = useRef<string | null>(null);
+  const [settings, setSettings] = useState<StorySettings>(DEFAULT_SETTINGS);
+  const [history, setHistory] = useState<SavedStory[]>([]);
+  const gen = useStoryGenerator();
+  const shouldSaveRef = useRef(false);
 
-  const upscaler = useUpscaler();
-  const busy =
-    upscaler.status === "loading-model" || upscaler.status === "processing";
+  const busy = gen.status === "writing";
 
-  const setImage = useCallback(
-    (file: File) => {
-      upscaler.reset();
-      if (sourceUrlRef.current) URL.revokeObjectURL(sourceUrlRef.current);
-      const url = URL.createObjectURL(file);
-      sourceUrlRef.current = url;
-      const img = new Image();
-      img.onload = () => {
-        setSource({ file, url, width: img.naturalWidth, height: img.naturalHeight });
-      };
-      img.src = url;
-    },
-    [upscaler],
-  );
-
+  // Load history + any shared story on first render.
   useEffect(() => {
-    return () => {
-      if (sourceUrlRef.current) URL.revokeObjectURL(sourceUrlRef.current);
-    };
+    setHistory(loadHistory());
+    const shared = readShareFromUrl();
+    if (shared) {
+      setSettings(shared.c);
+      gen.loadStory(shared.s, shared.c);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const model = useMemo(() => getModel(modelId), [modelId]);
-
-  const estimated = useMemo(() => {
-    if (!source) return null;
-    return {
-      w: source.width * model.scale,
-      h: source.height * model.scale,
-    };
-  }, [source, model]);
-
-  const clearImage = useCallback(() => {
-    upscaler.reset();
-    if (sourceUrlRef.current) {
-      URL.revokeObjectURL(sourceUrlRef.current);
-      sourceUrlRef.current = null;
+  // Save freshly generated stories to the shelf when they become ready.
+  useEffect(() => {
+    if (gen.status === "ready" && gen.story && shouldSaveRef.current) {
+      shouldSaveRef.current = false;
+      setHistory(saveToHistory(gen.story, settings));
     }
-    setSource(null);
-  }, [upscaler]);
+  }, [gen.status, gen.story, settings]);
 
-  const handleUpscale = useCallback(() => {
-    if (!source) return;
-    void upscaler.run(source.file, modelId, tileSize);
-  }, [source, modelId, tileSize, upscaler]);
+  const update = useCallback((partial: Partial<StorySettings>) => {
+    setSettings((s) => ({ ...s, ...partial }));
+  }, []);
 
-  const downloadName = useMemo(() => {
-    if (!source) return "upscaled.png";
-    const base = source.file.name.replace(/\.[^.]+$/, "");
-    return `${base}_${model.scale}x.png`;
-  }, [source, model]);
+  const handleGenerate = useCallback(() => {
+    shouldSaveRef.current = true;
+    // Clear any stale share hash from a previously opened link.
+    if (window.location.hash) {
+      window.history.replaceState(
+        null,
+        "",
+        window.location.pathname + window.location.search,
+      );
+    }
+    void gen.generate(settings);
+  }, [gen, settings]);
+
+  const handleNew = useCallback(() => {
+    gen.reset();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, [gen]);
+
+  const openSaved = useCallback(
+    (item: SavedStory) => {
+      setSettings(item.settings);
+      gen.loadStory(item.story, item.settings);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    },
+    [gen],
+  );
+
+  const removeSaved = useCallback((id: string) => {
+    setHistory(removeFromHistory(id));
+  }, []);
+
+  const shareUrl = useMemo(() => {
+    if (!gen.story) return null;
+    const encoded = encodeShare(gen.story, settings);
+    return encoded ? buildShareUrl(encoded) : null;
+  }, [gen.story, settings]);
+
+  const showBook = gen.status === "ready" && gen.story;
 
   return (
     <div className="app">
       <header className="app-header">
         <div className="brand">
-          <img className="brand-logo" src="./favicon.svg" alt="" width="34" height="34" />
+          <img className="brand-logo" src="./favicon.svg" alt="" width="36" height="36" />
           <div>
-            <h1 className="brand-name">ImageGrade</h1>
-            <p className="brand-tag">AI image upscaler that runs in your browser</p>
+            <h1 className="brand-name">Fable</h1>
+            <p className="brand-tag">AI illustrated story studio</p>
           </div>
         </div>
-        {upscaler.device && (
-          <span className={`device-badge device-${upscaler.device}`}>
-            <span className="device-dot" />
-            {upscaler.device === "webgpu" ? "WebGPU" : "WASM (CPU)"}
-          </span>
-        )}
       </header>
 
-      <main className="workspace">
-        <aside className="panel">
-          <section className="panel-section">
-            <h2 className="panel-title">1 · Image</h2>
-            {source ? (
-              <div className="source-summary">
-                <img className="source-thumb" src={source.url} alt="Selected" />
-                <div className="source-meta">
-                  <span className="source-name" title={source.file.name}>
-                    {source.file.name}
-                  </span>
-                  <span className="source-dims">
-                    {source.width} × {source.height}
-                    {" · "}
-                    {formatBytes(source.width * source.height)}
-                  </span>
-                  <button
-                    type="button"
-                    className="link-btn"
-                    onClick={clearImage}
-                    disabled={busy}
-                  >
-                    Replace
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <Dropzone onFile={setImage} />
-            )}
-          </section>
-
-          <section className="panel-section">
-            <h2 className="panel-title">2 · Model</h2>
-            <ModelPicker value={modelId} onChange={setModelId} disabled={busy} />
-          </section>
-
-          <section className="panel-section">
-            <div className="panel-title-row">
-              <h2 className="panel-title">3 · Memory</h2>
-              <span className="panel-note">Tile size</span>
-            </div>
-            <div className="segmented">
-              {TILE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  className={`segmented-btn${tileSize === opt.value ? " is-active" : ""}`}
-                  disabled={busy}
-                  onClick={() => setTileSize(opt.value)}
-                  title={opt.hint}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-            <p className="hint-text">
-              Smaller tiles use less memory on modest devices; larger tiles
-              finish in fewer passes.
-            </p>
-          </section>
-
-          <div className="panel-actions">
-            {busy ? (
-              <button type="button" className="btn btn-ghost" onClick={upscaler.cancel}>
+      {showBook && gen.story ? (
+        <StoryBook
+          story={gen.story}
+          settings={settings}
+          shareUrl={shareUrl}
+          onNew={handleNew}
+          onRestyle={(style) => update({ style })}
+          onReseed={gen.reseedScene}
+        />
+      ) : (
+        <main className="landing">
+          {busy ? (
+            <div className="writing">
+              <div className="writing-orb" />
+              <h2>Writing your story…</h2>
+              <p>Drafting a {settings.sceneCount}-scene tale with an open model — usually 10–30 seconds. Illustrations appear as you read.</p>
+              <button type="button" className="btn btn-ghost" onClick={gen.cancel}>
                 Cancel
               </button>
-            ) : (
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={!source}
-                onClick={handleUpscale}
-              >
-                {upscaler.status === "done" ? "Upscale again" : "Upscale"}
-                {estimated && (
-                  <span className="btn-sub">
-                    → {estimated.w} × {estimated.h}
-                  </span>
-                )}
-              </button>
-            )}
-          </div>
-        </aside>
-
-        <section className="stage">
-          {upscaler.status === "done" && upscaler.result && source ? (
-            <div className="result">
-              <CompareSlider beforeUrl={source.url} afterUrl={upscaler.result.url} />
-              <div className="result-bar">
-                <div className="result-info">
-                  <strong>
-                    {upscaler.result.width} × {upscaler.result.height}
-                  </strong>
-                  <span>
-                    {(upscaler.result.elapsedMs / 1000).toFixed(1)}s ·{" "}
-                    {upscaler.result.device === "webgpu" ? "WebGPU" : "CPU"}
-                  </span>
-                </div>
-                <a
-                  className="btn btn-primary"
-                  href={upscaler.result.url}
-                  download={downloadName}
-                >
-                  Download PNG
-                </a>
-              </div>
-            </div>
-          ) : busy ? (
-            <div className="stage-center">
-              {source && (
-                <img className="stage-preview" src={source.url} alt="Processing" />
-              )}
-              <div className="stage-progress">
-                {upscaler.status === "loading-model" ? (
-                  <Progress
-                    value={upscaler.downloadProgress}
-                    label={upscaler.statusMessage || "Loading model"}
-                    sublabel={upscaler.downloadFile}
-                  />
-                ) : (
-                  <Progress
-                    value={upscaler.tileProgress}
-                    label={upscaler.statusMessage || "Upscaling"}
-                    sublabel={
-                      upscaler.tilesTotal > 1
-                        ? `Tile ${upscaler.tilesDone} of ${upscaler.tilesTotal}`
-                        : undefined
-                    }
-                  />
-                )}
-              </div>
-            </div>
-          ) : source ? (
-            <div className="stage-center">
-              <img className="stage-preview" src={source.url} alt="Selected preview" />
-              <p className="stage-hint">
-                Ready. Choose a model and press Upscale.
-              </p>
             </div>
           ) : (
-            <div className="stage-empty">
-              <Dropzone onFile={setImage} />
-              <p className="stage-hint">
-                All processing runs locally in your browser.
-              </p>
-            </div>
-          )}
+            <>
+              <div className="hero">
+                <h2 className="hero-title">
+                  Turn an idea into an <span className="grad">illustrated storybook</span>
+                </h2>
+                <p className="hero-sub">
+                  Describe a premise, choose a look, and get an original story with
+                  an illustration for every scene.
+                </p>
+              </div>
 
-          {upscaler.status === "error" && (
-            <div className="error-banner" role="alert">
-              <strong>Something went wrong.</strong>
-              <span>{upscaler.error}</span>
-            </div>
+              <Composer
+                settings={settings}
+                onChange={update}
+                onGenerate={handleGenerate}
+                busy={busy}
+              />
+
+              {gen.status === "error" && (
+                <div className="error-banner" role="alert">
+                  <strong>Couldn’t create the story.</strong>
+                  <span>{gen.error}</span>
+                </div>
+              )}
+
+              <Shelf items={history} onOpen={openSaved} onRemove={removeSaved} />
+            </>
           )}
-        </section>
-      </main>
+        </main>
+      )}
 
       <footer className="app-footer">
         <span>
-          Runs locally with{" "}
-          <a href="https://huggingface.co/docs/transformers.js" target="_blank" rel="noreferrer">
-            Transformers.js
-          </a>{" "}
-          · Swin2SR models
+          Story and art from open models via{" "}
+          <a href="https://pollinations.ai" target="_blank" rel="noreferrer">
+            Pollinations
+          </a>
         </span>
         <span>A vbuild showcase</span>
       </footer>
