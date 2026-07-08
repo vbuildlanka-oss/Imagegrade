@@ -1,0 +1,8 @@
+# Free static deploy on Netlify. Vercel and Cloudflare Pages auto-detect Vite
+# with the same build command ("npm run build") and publish directory ("dist").
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "20"
