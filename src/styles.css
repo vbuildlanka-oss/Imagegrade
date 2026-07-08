@@ -111,6 +111,79 @@ a:hover {
 .device-wasm .device-dot {
   background: var(--accent-2);
 }
+.device-cloud .device-dot {
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
+}
+
+/* ---------- Engine toggle ---------- */
+.engine-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 4px;
+}
+.engine-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  border: none;
+  background: none;
+  color: var(--text-dim);
+  padding: 9px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.15s, color 0.15s;
+}
+.engine-option:hover:not(:disabled) {
+  color: var(--text);
+}
+.engine-option.is-selected {
+  background: linear-gradient(135deg, var(--accent), #4f46e5);
+  color: #fff;
+}
+.engine-option:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.engine-option-label {
+  font-weight: 650;
+  font-size: 0.95rem;
+}
+.engine-option-hint {
+  font-size: 0.68rem;
+  opacity: 0.85;
+  letter-spacing: 0.01em;
+}
+
+/* ---------- Checkbox ---------- */
+.checkbox {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  cursor: pointer;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.checkbox input {
+  margin-top: 2px;
+  width: 17px;
+  height: 17px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.checkbox-hint {
+  display: block;
+  font-weight: 400;
+  font-size: 0.78rem;
+  color: var(--text-faint);
+  margin-top: 2px;
+}
 
 /* ---------- Workspace layout ---------- */
 .workspace {
